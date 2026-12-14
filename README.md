@@ -4,6 +4,12 @@ Lightweight, zero-runtime-cost Swift 6 macros and refinement/witness primitives 
 
 Designed for static verification with `fcheck` and `AemiFormal`. Release builds emit zero instructions; Debug builds type-check every contract clause directly inside `swiftc`.
 
+## Trusted Computing Base & Scope (Contracts)
+
+- **`@Spec`, `@Proof`, `@Invariant`, `@Pure`, `#loopInvariant`, `#proofAssert`, `#snapshot`** are **compile-time / static verification annotations only** — they emit **zero runtime assertions** in either Debug or Release builds. Verification happens exclusively when `fcheck verify` / `fcheck proofs` runs.
+- **`ProofWitness<Claim: WitnessClaim>`** is capability-gated via `ProofWitness.mint(with: Claim)` so only modules that can construct `Claim` can mint a linear witness.
+- **`Refined<Value, Predicate>`** enforces `Predicate.holds` at construction time for **value types** (`struct`/`enum`) and traps on reference types (`AnyClass`), whose interior mutation would invalidate the predicate.
+
 ## Usage
 
 ```swift
