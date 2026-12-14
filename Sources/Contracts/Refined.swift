@@ -27,6 +27,11 @@ public struct RefinementError: Error, Sendable, Equatable, CustomStringConvertib
 
 /// A value of type `Value` validated against `Predicate` at construction time.
 ///
+/// **Value-semantics requirement (H7):** `Value` must have value semantics (e.g., an immutable
+/// `struct` or `enum`). Wrapping a mutable reference type (`class`) allows post-construction
+/// mutation through `rawValue` that invalidates `Predicate.holds(rawValue)`; for reference types,
+/// wrap an immutable snapshot or encapsulate the state in an actor/struct instead.
+///
 /// Use `Refined` at untrusted runtime boundaries (parsing, decoding, external inputs); prefer
 /// zero-cost `@Spec` / `@Proof` macros for internal static verification.
 public struct Refined<Value: Sendable, Predicate: RefinementPredicate>: Sendable
@@ -35,12 +40,20 @@ where Predicate.Value == Value {
 
   /// Returns `nil` when `Predicate.holds(value)` is `false`.
   public init?(_ value: Value) {
+    precondition(
+      !(Value.self is AnyClass),
+      "Refined requires a value type; mutable reference types can violate the refinement predicate after construction"
+    )
     guard Predicate.holds(value) else { return nil }
     self.rawValue = value
   }
 
   /// Throws ``RefinementError`` when `Predicate.holds(value)` is `false`.
   public init(validating value: Value) throws(RefinementError) {
+    precondition(
+      !(Value.self is AnyClass),
+      "Refined requires a value type; mutable reference types can violate the refinement predicate after construction"
+    )
     guard Predicate.holds(value) else {
       throw RefinementError(predicate: Predicate.description)
     }

@@ -81,7 +81,7 @@ public macro Proof(
 /// `#if DEBUG` signature type-check peer so `swiftc` catches parameter renames and type errors
 /// immediately while Release builds emit zero instructions. `fcheck verify` lowers and verifies
 /// the contract with SMT/Lean/Rocq backends and can emit Swift Testing harnesses.
-@attached(peer, names: prefixed(__fcheck_spec_))
+@attached(peer, names: prefixed(__fcheck_spec_), named(__fcheck_spec_init))
 public macro Spec(
   requires: String? = nil,
   ensures: String? = nil,
@@ -90,7 +90,7 @@ public macro Spec(
 ) = #externalMacro(module: "ContractsMacros", type: "SpecMacro")
 
 /// Multi-clause form of ``Spec(requires:ensures:decreases:effects:)``.
-@attached(peer, names: prefixed(__fcheck_spec_))
+@attached(peer, names: prefixed(__fcheck_spec_), named(__fcheck_spec_init))
 public macro Spec(
   requires: [String] = [],
   ensures: [String] = [],

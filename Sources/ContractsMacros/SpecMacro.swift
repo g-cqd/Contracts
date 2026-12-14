@@ -12,12 +12,6 @@ public struct SpecMacro: PeerMacro {
     providingPeersOf declaration: some DeclSyntaxProtocol,
     in context: some MacroExpansionContext
   ) throws -> [DeclSyntax] {
-    guard let function = declaration.as(FunctionDeclSyntax.self) else {
-      throw MacroDiagnostic(
-        "`@Spec` can only be attached to a function declaration",
-        id: "spec-requires-function"
-      )
-    }
     let clauses = try extractClauses(from: node)
     for clause in clauses.requires {
       try validateExpression(clause, label: "requires")
@@ -29,14 +23,28 @@ public struct SpecMacro: PeerMacro {
       try validateExpression(decreases, label: "decreases")
     }
 
-    // Protocol requirements have no body and cannot host a private peer stub.
-    guard function.body != nil else { return [] }
-    // Bare `@Spec()` (default total/trap-free contract with no expression clauses) needs no stub.
-    guard !clauses.requires.isEmpty || !clauses.ensures.isEmpty || clauses.decreases != nil else {
-      return []
+    if let function = declaration.as(FunctionDeclSyntax.self) {
+      // Protocol requirements have no body and cannot host a private peer stub.
+      guard function.body != nil else { return [] }
+      // Bare `@Spec()` (default total/trap-free contract with no expression clauses) needs no stub.
+      guard !clauses.requires.isEmpty || !clauses.ensures.isEmpty || clauses.decreases != nil else {
+        return []
+      }
+      return [buildTypeCheckStub(for: function, clauses: clauses)]
     }
 
-    return [buildTypeCheckStub(for: function, clauses: clauses)]
+    if let initializer = declaration.as(InitializerDeclSyntax.self) {
+      guard initializer.body != nil else { return [] }
+      guard !clauses.requires.isEmpty || !clauses.ensures.isEmpty || clauses.decreases != nil else {
+        return []
+      }
+      return [buildInitTypeCheckStub(for: initializer, clauses: clauses)]
+    }
+
+    throw MacroDiagnostic(
+      "`@Spec` can only be attached to a function or initializer declaration",
+      id: "spec-requires-function"
+    )
   }
 
   struct ExtractedClauses {
@@ -195,6 +203,61 @@ public struct SpecMacro: PeerMacro {
 
     let declText = """
       private \(staticPrefix)func __fcheck_spec_\(function.name.text)\(generics)(
+          \(stubParams.joined(separator: ",\n    "))
+      )\(whereClause) {
+      \(helperBlock)    if false {
+      \(checks.joined(separator: "\n"))
+          }
+      }
+      """
+    return DeclSyntax(stringLiteral: declText)
+  }
+
+  private static func buildInitTypeCheckStub(
+    for initializer: InitializerDeclSyntax,
+    clauses: ExtractedClauses
+  ) -> DeclSyntax {
+    let generics = initializer.genericParameterClause?.trimmedDescription ?? ""
+    let whereClause = initializer.genericWhereClause.map { " \($0.trimmedDescription)" } ?? ""
+
+    var stubParams: [String] = []
+    for param in initializer.signature.parameterClause.parameters {
+      let first = param.firstName.text
+      let second = param.secondName?.text
+      let cleanType = strippedParameterType(param.type)
+      if let second {
+        stubParams.append("\(first) \(second): \(cleanType)")
+      } else {
+        stubParams.append("\(first): \(cleanType)")
+      }
+    }
+
+    let allClauses = clauses.requires + clauses.ensures + (clauses.decreases.map { [$0] } ?? [])
+    var helpers: [String] = []
+    if allClauses.contains(where: { $0.contains("old(") }) {
+      helpers.append(
+        "    func old<__FCheckValue>(_ value: __FCheckValue) -> __FCheckValue { value }")
+    }
+    if allClauses.contains(where: { $0.contains("implies(") }) {
+      helpers.append(
+        "    func implies(_ antecedent: Bool, _ consequent: Bool) -> Bool { !antecedent || consequent }"
+      )
+    }
+    let helperBlock = helpers.isEmpty ? "" : helpers.joined(separator: "\n") + "\n"
+
+    var checks: [String] = []
+    for clause in clauses.requires {
+      checks.append("        let _: Bool = (\(clause))")
+    }
+    for clause in clauses.ensures {
+      checks.append("        let _: Bool = (\(clause))")
+    }
+    if let decreases = clauses.decreases {
+      checks.append("        let _ = (\(decreases))")
+    }
+
+    let declText = """
+      private func __fcheck_spec_init\(generics)(
           \(stubParams.joined(separator: ",\n    "))
       )\(whereClause) {
       \(helperBlock)    if false {

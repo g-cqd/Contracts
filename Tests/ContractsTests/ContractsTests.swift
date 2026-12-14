@@ -13,11 +13,18 @@ private enum NonZeroInt: RefinementPredicate {
   static func holds(_ value: Int) -> Bool { value != 0 }
 }
 
-private enum HandshakeVerified {}
+private struct HandshakeVerified: WitnessClaim {
+  fileprivate init() {}
+}
 
 @Invariant("count >= 0")
 private struct Counter {
   var count: Int
+
+  @Spec(requires: "count >= 0")
+  init(count: Int) {
+    self.count = count
+  }
 
   @Pure
   @Spec(
@@ -120,9 +127,25 @@ private func completeHandshake(consuming witness: consuming ProofWitness<Handsha
     #expect(holder.divisor == 3)
     #expect(holder.$divisor.rawValue == 3)
 
-    let witness = ProofWitness<HandshakeVerified>.assumeValid()
+    let witness = ProofWitness<HandshakeVerified>.mint(with: HandshakeVerified())
     let completed = completeHandshake(consuming: witness)
     #expect(completed)
+  }
+
+  @Test
+  func `SpecMacro supports @Spec on init declarations`() {
+    let initSpec = Self.expand(
+      """
+      struct Box {
+          var n: Int
+          @Spec(requires: "n >= 0")
+          init(n: Int) { self.n = n }
+      }
+      """
+    )
+    #expect(initSpec.diagnostics.isEmpty)
+    #expect(initSpec.output.contains("private func __fcheck_spec_init("))
+    #expect(initSpec.output.contains("let _: Bool = (n >= 0)"))
   }
 
   @Test

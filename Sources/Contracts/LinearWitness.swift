@@ -5,19 +5,28 @@
 /// requiring signature verification to mint a witness consumed by the next handshake transition).
 public protocol LinearWitness: ~Copyable {}
 
-/// A generic zero-size, single-use proof witness parameterized by a phantom `Claim` marker type.
+/// Capability protocol for a `Claim` marker type that controls who may mint a ``ProofWitness``.
 ///
-/// Define a `Claim` enum in the establishing module and mint `ProofWitness<Claim>` only after
-/// the required check succeeds; downstream APIs accept `consuming ProofWitness<Claim>` so the
-/// compiler statically rejects bypassed or replayed transitions.
-public struct ProofWitness<Claim>: LinearWitness, ~Copyable, Sendable {
+/// Because `ProofWitness.mint(with:)` requires a value of `Claim` (not merely `Claim.Type`), a
+/// module that defines `public struct SignatureVerified: WitnessClaim { fileprivate init() {} }`
+/// makes it **impossible** for external callers to forge `ProofWitness<SignatureVerified>` without
+/// going through the module's establishing factory (H7 / K-1).
+public protocol WitnessClaim: Sendable {}
+
+/// A generic zero-size, single-use proof witness parameterized by a capability-bearing `Claim` type.
+///
+/// Define a `Claim` struct with a `private`/`fileprivate`/`internal` initializer in the
+/// establishing module, and mint `ProofWitness<Claim>` via ``mint(with:)`` only after the
+/// required check succeeds. Downstream APIs accept `consuming ProofWitness<Claim>` so the Swift
+/// compiler statically rejects forged, bypassed, or replayed transitions.
+public struct ProofWitness<Claim: WitnessClaim>: LinearWitness, ~Copyable, Sendable {
   private init() {}
 
-  /// Mints a linear witness inside a trusted establishing boundary.
+  /// Mints a linear witness given a capability value of `Claim`.
   ///
-  /// Prefer exposing a narrow domain-specific factory (e.g. `VerifiedSignature.verify(...)`)
-  /// rather than calling `assumeValid` from untrusted callers.
-  public static func assumeValid(establishedBy _: Claim.Type = Claim.self) -> Self {
+  /// Only code that can construct a value of `Claim` can call this factory — external callers
+  /// cannot forge a witness using `Claim.self` alone.
+  public static func mint(with _: Claim) -> Self {
     Self()
   }
 
