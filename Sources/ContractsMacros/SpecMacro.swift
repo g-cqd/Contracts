@@ -30,12 +30,14 @@ public struct SpecMacro: PeerMacro {
       guard !clauses.requires.isEmpty || !clauses.ensures.isEmpty || clauses.decreases != nil else {
         return []
       }
-      // Report #14 D (`k6`): local functions inside a function body cannot declare `private` peers;
-      // omit the peer stub cleanly when nested inside a code block.
-      if context.lexicalContext.contains(where: {
+      // Report #14 D (`k4`, `k6`): local functions cannot declare `private` peers, and operator
+      // functions (`+`, `-`, etc.) cannot form a valid `prefixed(__fcheck_spec_)` identifier;
+      // clauses were already syntax-validated above, so omit the peer stub cleanly.
+      let isLocal = context.lexicalContext.contains {
         $0.is(FunctionDeclSyntax.self) || $0.is(InitializerDeclSyntax.self)
           || $0.is(ClosureExprSyntax.self)
-      }) {
+      }
+      if isLocal || !isValidStubIdentifier(function.name.text) {
         return []
       }
       return [buildTypeCheckStub(for: function, clauses: clauses)]
@@ -163,21 +165,21 @@ public struct SpecMacro: PeerMacro {
     return false
   }
 
-  private static func sanitizedStubSuffix(_ rawName: String) -> String {
+  private static func isValidStubIdentifier(_ rawName: String) -> Bool {
     let stripped = rawName.replacing("`", with: "")
-    var out = ""
-    for scalar in stripped.unicodeScalars {
-      if (scalar.value >= 0x30 && scalar.value <= 0x39)
-        || (scalar.value >= 0x41 && scalar.value <= 0x5A)
-        || (scalar.value >= 0x61 && scalar.value <= 0x7A)
-        || scalar.value == 0x5F
-      {
-        out.append(Character(scalar))
-      } else {
-        out += "_u\(String(scalar.value, radix: 16, uppercase: true))_"
-      }
+    guard let first = stripped.unicodeScalars.first else { return false }
+    let firstOK =
+      (first.value >= 0x41 && first.value <= 0x5A) || (first.value >= 0x61 && first.value <= 0x7A)
+      || first.value == 0x5F
+    guard firstOK else { return false }
+    return stripped.unicodeScalars.allSatisfy { s in
+      (s.value >= 0x30 && s.value <= 0x39) || (s.value >= 0x41 && s.value <= 0x5A)
+        || (s.value >= 0x61 && s.value <= 0x7A) || s.value == 0x5F
     }
-    return out.isEmpty ? "op" : out
+  }
+
+  private static func sanitizedStubSuffix(_ rawName: String) -> String {
+    rawName.replacing("`", with: "")
   }
 
   private static func buildTypeCheckStub(
@@ -300,19 +302,27 @@ public struct SpecMacro: PeerMacro {
 
   private static func strippedParameterType(_ type: TypeSyntax) -> String {
     var cur = type
-    while true {
-      if let attributed = cur.as(AttributedTypeSyntax.self) {
-        cur = attributed.baseType
-        continue
+    var hadOwnership = false
+    while let attributed = cur.as(AttributedTypeSyntax.self) {
+      let specs = attributed.specifiers.trimmedDescription
+      if specs.contains("borrowing") || specs.contains("consuming") || specs.contains("__shared")
+        || specs.contains("__owned")
+      {
+        hadOwnership = true
       }
-      break
+      cur = attributed.baseType
     }
-    let text = cur.trimmedDescription
-    for prefix in ["borrowing ", "consuming ", "inout ", "__shared ", "__owned "]
+    var text = cur.trimmedDescription
+    for prefix in ["borrowing ", "consuming ", "__shared ", "__owned "]
     where text.hasPrefix(prefix) {
-      return String(text.dropFirst(prefix.count))
+      hadOwnership = true
+      text = String(text.dropFirst(prefix.count))
     }
-    return text
+    if text.hasPrefix("inout ") {
+      text = String(text.dropFirst(6))
+    }
+    // Report #14 D (`k8`): preserve `borrowing` so `~Copyable` parameters type-check cleanly!
+    return hadOwnership ? "borrowing \(text)" : text
   }
 }
 

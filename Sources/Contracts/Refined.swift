@@ -57,16 +57,31 @@ where Predicate.Value == Value {
     self.rawValue = value
   }
 
-  /// Iteratively inspects `value` via `Mirror` to reject direct classes as well as structs/arrays/tuples
-  /// wrapping class instances (Report #14 D `k1_refined_wrapper`, `k2_refined_immutable_class`).
+  /// Returns `true` for standard immutable scalar value types that can never transitively contain a
+  /// class reference or closure; specialized & constant-folded by the optimizer to zero runtime cost!
+  @inline(__always)
+  private static func isPrimitiveValueType() -> Bool {
+    Value.self == Int.self || Value.self == Int64.self || Value.self == Int32.self
+      || Value.self == Int16.self || Value.self == Int8.self || Value.self == UInt.self
+      || Value.self == UInt64.self || Value.self == UInt32.self || Value.self == UInt16.self
+      || Value.self == UInt8.self || Value.self == Bool.self || Value.self == Double.self
+      || Value.self == Float.self || Value.self == String.self || Value.self == Character.self
+  }
+
+  /// Iteratively inspects `value` via `Mirror` (unbounded, zero recursion) to reject direct classes,
+  /// structs/collections/tuples wrapping class instances, and function/closure values that may capture
+  /// mutable reference state (H7, Report #14 D, Report #16 §5 `r1_cap_bypass`, `r2_perf`).
   private static func containsReferenceType(_ root: Any) -> Bool {
+    if isPrimitiveValueType() { return false }
     if Value.self is AnyClass { return true }
     var stack: [Any] = [root]
-    var visited = 0
-    while let cur = stack.popLast(), visited < 256 {
-      visited += 1
+    while let cur = stack.popLast() {
       let mirror = Mirror(reflecting: cur)
       if mirror.displayStyle == .class { return true }
+      if mirror.displayStyle == nil && mirror.children.isEmpty {
+        let typeDesc = String(reflecting: type(of: cur))
+        if typeDesc.contains(" -> ") || typeDesc.contains("->") { return true }
+      }
       for child in mirror.children {
         stack.append(child.value)
       }
