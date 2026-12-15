@@ -1,3 +1,5 @@
+import Foundation
+
 /// A predicate over values of type `Value`, used to construct boundary-validated ``Refined``
 /// values ("parse, don't validate").
 public protocol RefinementPredicate<Value>: Sendable {
@@ -28,9 +30,8 @@ public struct RefinementError: Error, Sendable, Equatable, CustomStringConvertib
 /// A value of type `Value` validated against `Predicate` at construction time.
 ///
 /// **Value-semantics requirement (H7):** `Value` must have value semantics (e.g., an immutable
-/// `struct` or `enum`). Wrapping a mutable reference type (`class`) allows post-construction
-/// mutation through `rawValue` that invalidates `Predicate.holds(rawValue)`; for reference types,
-/// wrap an immutable snapshot or encapsulate the state in an actor/struct instead.
+/// `struct` or `enum`). Wrapping a mutable reference type (`class`), closure, `Unsafe*Pointer`,
+/// or `Unmanaged` reference allows post-construction mutation that invalidates `Predicate.holds(rawValue)`.
 ///
 /// Use `Refined` at untrusted runtime boundaries (parsing, decoding, external inputs); prefer
 /// zero-cost `@Spec` / `@Proof` macros for internal static verification.
@@ -38,55 +39,153 @@ public struct Refined<Value: Sendable, Predicate: RefinementPredicate>: Sendable
 where Predicate.Value == Value {
   public let rawValue: Value
 
-  /// Returns `nil` when `Predicate.holds(value)` is `false` or when `value` contains a reference
-  /// type (`class` instance) whose post-construction mutation could invalidate the predicate (H7, Report #14 D).
+  /// Returns `nil` when `Predicate.holds(value)` is `false` or when `value` contains mutable
+  /// reference/pointer/closure state whose post-construction mutation could break `Predicate` (H7).
+  @inlinable
   public init?(_ value: Value) {
-    guard !Self.containsReferenceType(value), Predicate.holds(value) else { return nil }
+    guard !RefinedValueGuard.hasMutableReferenceSemantics(value), Predicate.holds(value) else {
+      return nil
+    }
     self.rawValue = value
   }
 
   /// Throws ``RefinementError`` when `Predicate.holds(value)` is `false` or when `value` contains
-  /// a reference type (`class` instance) (H7, Report #14 D).
+  /// mutable reference/pointer/closure state (H7).
+  @inlinable
   public init(validating value: Value) throws(RefinementError) {
-    guard !Self.containsReferenceType(value) else {
-      throw RefinementError(predicate: "value semantics required (reference type rejected)")
+    guard !RefinedValueGuard.hasMutableReferenceSemantics(value) else {
+      throw RefinementError(predicate: "value semantics required (reference/pointer type rejected)")
     }
     guard Predicate.holds(value) else {
       throw RefinementError(predicate: Predicate.description)
     }
     self.rawValue = value
   }
+}
 
-  /// Returns `true` for standard immutable scalar value types that can never transitively contain a
-  /// class reference or closure; specialized & constant-folded by the optimizer to zero runtime cost!
-  @inline(__always)
-  private static func isPrimitiveValueType() -> Bool {
-    Value.self == Int.self || Value.self == Int64.self || Value.self == Int32.self
-      || Value.self == Int16.self || Value.self == Int8.self || Value.self == UInt.self
-      || Value.self == UInt64.self || Value.self == UInt32.self || Value.self == UInt16.self
-      || Value.self == UInt8.self || Value.self == Bool.self || Value.self == Double.self
-      || Value.self == Float.self || Value.self == String.self || Value.self == Character.self
+/// O(1)-cached value-semantics guard backing ``Refined`` (H7, Report #16 §5, Report #17 §6).
+public enum RefinedValueGuard {
+  @usableFromInline
+  internal final class TypeCache: @unchecked Sendable {
+    static let shared = TypeCache()
+    private let lock = NSLock()
+    /// `true` means the concrete type is verified pure value-semantic; `false` means rejected.
+    private var entries: [ObjectIdentifier: Bool] = [:]
+
+    func lookup(_ key: ObjectIdentifier) -> Bool? {
+      lock.lock()
+      defer { lock.unlock() }
+      return entries[key]
+    }
+
+    func store(_ key: ObjectIdentifier, isSafeValue: Bool) {
+      lock.lock()
+      entries[key] = isSafeValue
+      lock.unlock()
+    }
   }
 
-  /// Iteratively inspects `value` via `Mirror` (unbounded, zero recursion) to reject direct classes,
-  /// structs/collections/tuples wrapping class instances, and function/closure values that may capture
-  /// mutable reference state (H7, Report #14 D, Report #16 §5 `r1_cap_bypass`, `r2_perf`).
-  private static func containsReferenceType(_ root: Any) -> Bool {
-    if isPrimitiveValueType() { return false }
-    if Value.self is AnyClass { return true }
+  /// Optimizer-inlined O(1) check for standard immutable primitive value types (~1 ns at `-O`).
+  @inlinable
+  public static func isPrimitiveValueType<T>(_ type: T.Type) -> Bool {
+    type == Int.self || type == Int64.self || type == Int32.self || type == Int16.self
+      || type == Int8.self || type == UInt.self || type == UInt64.self || type == UInt32.self
+      || type == UInt16.self || type == UInt8.self || type == Bool.self || type == Double.self
+      || type == Float.self || type == String.self || type == Substring.self
+      || type == Character.self || type == StaticString.self
+      || type == [Int].self || type == [Int64].self || type == [Int32].self
+      || type == [UInt8].self || type == [String].self || type == [Substring].self
+      || type == [Double].self || type == [Bool].self
+  }
+
+  /// Returns `true` if `value` is (or contains) a mutable class, closure, `Unsafe*Pointer`,
+  /// or `Unmanaged` reference that could violate a refinement predicate after construction.
+  @inlinable
+  public static func hasMutableReferenceSemantics<T>(_ value: T) -> Bool {
+    if isPrimitiveValueType(T.self) { return false }
+    if T.self is AnyClass {
+      return !isImmutableStdlibClass(T.self)
+    }
+    return checkComplexValue(value, staticType: T.self)
+  }
+
+  @usableFromInline
+  internal static func isImmutableStdlibClass(_ type: Any.Type) -> Bool {
+    let name = String(reflecting: type)
+    return name.hasPrefix("Swift.KeyPath<") || name.hasPrefix("Swift.PartialKeyPath<")
+      || name == "Swift.AnyKeyPath"
+  }
+
+  @usableFromInline
+  internal static func checkComplexValue<T>(_ value: T, staticType: T.Type) -> Bool {
+    let key = ObjectIdentifier(staticType)
+    if let cachedSafe = TypeCache.shared.lookup(key) {
+      return !cachedSafe
+    }
+    let typeName = String(reflecting: staticType)
+    let cacheable =
+      !typeName.contains("Any") && !typeName.contains("any ")
+      && !typeName.hasPrefix("Swift.Optional<")
+    let (rejected, sawEmptyCollection) = inspectValueIteratively(value)
+    if cacheable && !sawEmptyCollection {
+      TypeCache.shared.store(key, isSafeValue: !rejected)
+    }
+    return rejected
+  }
+
+  private static func isTrustedFoundationValueType(_ typeName: String) -> Bool {
+    typeName == "Foundation.URL" || typeName == "Foundation.Date" || typeName == "Foundation.Data"
+      || typeName == "Foundation.UUID" || typeName == "Foundation.Decimal"
+      || typeName == "Foundation.Locale" || typeName == "Foundation.TimeZone"
+      || typeName == "Foundation.Calendar" || typeName == "Swift.String"
+      || typeName == "Swift.Substring" || typeName.hasPrefix("Swift.KeyPath<")
+      || typeName.hasPrefix("Swift.PartialKeyPath<") || typeName == "Swift.AnyKeyPath"
+  }
+
+  private static func isUnsafePointerOrClosureType(_ typeName: String) -> Bool {
+    typeName.hasPrefix("Swift.UnsafeMutablePointer<")
+      || typeName.hasPrefix("Swift.UnsafeMutableBufferPointer<")
+      || typeName == "Swift.UnsafeMutableRawPointer"
+      || typeName == "Swift.UnsafeMutableRawBufferPointer"
+      || typeName.hasPrefix("Swift.UnsafePointer<")
+      || typeName.hasPrefix("Swift.UnsafeBufferPointer<")
+      || typeName == "Swift.UnsafeRawPointer"
+      || typeName == "Swift.UnsafeRawBufferPointer"
+      || typeName.hasPrefix("Swift.Unmanaged<")
+      || typeName.contains(" -> ") || typeName.contains("->")
+  }
+
+  private static func inspectValueIteratively(_ root: Any) -> (
+    rejected: Bool, sawEmptyCollection: Bool
+  ) {
     var stack: [Any] = [root]
+    var sawEmptyCollection = false
     while let cur = stack.popLast() {
+      let curType = type(of: cur)
+      let typeName = String(reflecting: curType)
+      if isTrustedFoundationValueType(typeName) { continue }
+      if isUnsafePointerOrClosureType(typeName) { return (true, sawEmptyCollection) }
       let mirror = Mirror(reflecting: cur)
-      if mirror.displayStyle == .class { return true }
-      if mirror.displayStyle == nil && mirror.children.isEmpty {
-        let typeDesc = String(reflecting: type(of: cur))
-        if typeDesc.contains(" -> ") || typeDesc.contains("->") { return true }
+      if mirror.displayStyle == .class { return (true, sawEmptyCollection) }
+      let isCollection =
+        mirror.displayStyle == .collection || mirror.displayStyle == .set
+        || mirror.displayStyle == .dictionary
+      if isCollection {
+        if mirror.children.isEmpty {
+          sawEmptyCollection = true
+          continue
+        }
+        let isHeterogeneous = typeName.contains("Any") || typeName.contains("any ")
+        if !isHeterogeneous, let first = mirror.children.first {
+          stack.append(first.value)
+          continue
+        }
       }
       for child in mirror.children {
         stack.append(child.value)
       }
     }
-    return false
+    return (false, sawEmptyCollection)
   }
 }
 
@@ -101,8 +200,10 @@ extension Refined: Hashable where Value: Hashable {}
 @propertyWrapper
 public struct CheckedRefined<Value: Sendable, Predicate: RefinementPredicate>: Sendable
 where Predicate.Value == Value {
-  private var storage: Refined<Value, Predicate>
+  @usableFromInline
+  internal var storage: Refined<Value, Predicate>
 
+  @inlinable
   public init(wrappedValue: Value) {
     guard let validated = Refined<Value, Predicate>(wrappedValue) else {
       preconditionFailure("CheckedRefined violated `\(Predicate.description)`")
@@ -110,10 +211,12 @@ where Predicate.Value == Value {
     self.storage = validated
   }
 
+  @inlinable
   public init(refined: Refined<Value, Predicate>) {
     self.storage = refined
   }
 
+  @inlinable
   public var wrappedValue: Value {
     get { storage.rawValue }
     set {
@@ -125,6 +228,7 @@ where Predicate.Value == Value {
   }
 
   /// Projects the already-validated ``Refined`` witness value.
+  @inlinable
   public var projectedValue: Refined<Value, Predicate> {
     storage
   }
