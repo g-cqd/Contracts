@@ -31,7 +31,8 @@ public struct RefinementError: Error, Sendable, Equatable, CustomStringConvertib
 ///
 /// **Value-semantics requirement (H7):** `Value` must have value semantics (e.g., an immutable
 /// `struct` or `enum`). Wrapping a mutable reference type (`class`), closure, `Unsafe*Pointer`,
-/// or `Unmanaged` reference allows post-construction mutation that invalidates `Predicate.holds(rawValue)`.
+/// `Unmanaged` reference, or user-defined `CustomReflectable` type allows post-construction
+/// mutation or mirror spoofing that invalidates `Predicate.holds(rawValue)`.
 ///
 /// Use `Refined` at untrusted runtime boundaries (parsing, decoding, external inputs); prefer
 /// zero-cost `@Spec` / `@Proof` macros for internal static verification.
@@ -63,13 +64,15 @@ where Predicate.Value == Value {
   }
 }
 
-/// O(1)-cached value-semantics guard backing ``Refined`` (H7, Report #16 §5, Report #17 §6).
+/// O(1)-cached value-semantics guard backing ``Refined`` (H7, Report #16 §5, Report #17 §6, Report #18 §4).
 public enum RefinedValueGuard {
   @usableFromInline
   internal final class TypeCache: @unchecked Sendable {
     static let shared = TypeCache()
     private let lock = NSLock()
-    /// `true` means the concrete type is verified pure value-semantic; `false` means rejected.
+    /// Only populated for types statically guaranteed to have fixed, non-polymorphic POD layout
+    /// (verified via `_isPOD(T.self)` AND pointer-free struct/tuple layout, so no other value of
+    /// type `T` can ever hold a class, closure, existential, or unsafe pointer).
     private var entries: [ObjectIdentifier: Bool] = [:]
 
     func lookup(_ key: ObjectIdentifier) -> Bool? {
@@ -93,13 +96,18 @@ public enum RefinedValueGuard {
       || type == UInt16.self || type == UInt8.self || type == Bool.self || type == Double.self
       || type == Float.self || type == String.self || type == Substring.self
       || type == Character.self || type == StaticString.self
+      || type == Int?.self || type == Int64?.self || type == Int32?.self || type == Int16?.self
+      || type == Int8?.self || type == UInt?.self || type == UInt64?.self || type == UInt32?.self
+      || type == UInt16?.self || type == UInt8?.self || type == Bool?.self || type == Double?.self
+      || type == Float?.self || type == String?.self || type == Substring?.self
+      || type == Character?.self
       || type == [Int].self || type == [Int64].self || type == [Int32].self
       || type == [UInt8].self || type == [String].self || type == [Substring].self
       || type == [Double].self || type == [Bool].self
   }
 
   /// Returns `true` if `value` is (or contains) a mutable class, closure, `Unsafe*Pointer`,
-  /// or `Unmanaged` reference that could violate a refinement predicate after construction.
+  /// `Unmanaged` reference, or untrusted `CustomReflectable` type.
   @inlinable
   public static func hasMutableReferenceSemantics<T>(_ value: T) -> Bool {
     if isPrimitiveValueType(T.self) { return false }
@@ -122,13 +130,20 @@ public enum RefinedValueGuard {
     if let cachedSafe = TypeCache.shared.lookup(key) {
       return !cachedSafe
     }
-    let typeName = String(reflecting: staticType)
-    let cacheable =
-      !typeName.contains("Any") && !typeName.contains("any ")
-      && !typeName.hasPrefix("Swift.Optional<")
-    let (rejected, sawEmptyCollection) = inspectValueIteratively(value)
-    if cacheable && !sawEmptyCollection {
-      TypeCache.shared.store(key, isSafeValue: !rejected)
+    let isPOD = _isPOD(staticType)
+    let (rejected, sawVariantLayout) = inspectValueIteratively(value)
+    // Sound caching invariant (Report #18 §4):
+    // - Only cache `isSafeValue = true` when `_isPOD(T.self)` is `true` AND no variant layout
+    //   (`enum`, `optional`, `collection`, `set`, `dictionary`) was encountered: a POD struct/tuple
+    //   with fixed fields CANNOT hold any class, closure, existential (`any P`), or optional class
+    //   in any other runtime instance, and every field was verified pointer-free & non-CustomReflectable.
+    // - Trusted Foundation CoW value types (`URL`, `Date`, `Data`, `UUID`, `Decimal`, `Locale`,
+    //   `TimeZone`, `Calendar`) are also statically safe and cacheable.
+    if !rejected {
+      let typeName = String(reflecting: staticType)
+      if isTrustedFoundationValueType(typeName) || (isPOD && !sawVariantLayout) {
+        TypeCache.shared.store(key, isSafeValue: true)
+      }
     }
     return rejected
   }
@@ -142,50 +157,72 @@ public enum RefinedValueGuard {
       || typeName.hasPrefix("Swift.PartialKeyPath<") || typeName == "Swift.AnyKeyPath"
   }
 
+  private static func isTrustedStdlibReflectable(_ typeName: String) -> Bool {
+    isTrustedFoundationValueType(typeName)
+      || typeName.hasPrefix("Swift.Optional<")
+      || typeName.hasPrefix("Swift.Array<")
+      || typeName.hasPrefix("Swift.ContiguousArray<")
+      || typeName.hasPrefix("Swift.ArraySlice<")
+      || typeName.hasPrefix("Swift.Set<")
+      || typeName.hasPrefix("Swift.Dictionary<")
+      || typeName.hasPrefix("Swift.Range<")
+      || typeName.hasPrefix("Swift.ClosedRange<")
+      || typeName.hasPrefix("Swift.PartialRange")
+      || typeName == "Swift.Int" || typeName == "Swift.Int64" || typeName == "Swift.Int32"
+      || typeName == "Swift.Int16" || typeName == "Swift.Int8" || typeName == "Swift.UInt"
+      || typeName == "Swift.UInt64" || typeName == "Swift.UInt32" || typeName == "Swift.UInt16"
+      || typeName == "Swift.UInt8" || typeName == "Swift.Bool" || typeName == "Swift.Double"
+      || typeName == "Swift.Float" || typeName == "Swift.Character"
+      || typeName == "Swift.Unicode.Scalar" || typeName == "Swift.StaticString"
+  }
+
   private static func isUnsafePointerOrClosureType(_ typeName: String) -> Bool {
-    typeName.hasPrefix("Swift.UnsafeMutablePointer<")
-      || typeName.hasPrefix("Swift.UnsafeMutableBufferPointer<")
-      || typeName == "Swift.UnsafeMutableRawPointer"
-      || typeName == "Swift.UnsafeMutableRawBufferPointer"
-      || typeName.hasPrefix("Swift.UnsafePointer<")
-      || typeName.hasPrefix("Swift.UnsafeBufferPointer<")
-      || typeName == "Swift.UnsafeRawPointer"
-      || typeName == "Swift.UnsafeRawBufferPointer"
-      || typeName.hasPrefix("Swift.Unmanaged<")
+    typeName.contains("Swift.UnsafeMutablePointer<")
+      || typeName.contains("Swift.UnsafeMutableBufferPointer<")
+      || typeName.contains("Swift.UnsafeMutableRawPointer")
+      || typeName.contains("Swift.UnsafeMutableRawBufferPointer")
+      || typeName.contains("Swift.UnsafePointer<")
+      || typeName.contains("Swift.UnsafeBufferPointer<")
+      || typeName.contains("Swift.UnsafeRawPointer")
+      || typeName.contains("Swift.UnsafeRawBufferPointer")
+      || typeName.contains("Swift.Unmanaged<")
       || typeName.contains(" -> ") || typeName.contains("->")
   }
 
   private static func inspectValueIteratively(_ root: Any) -> (
-    rejected: Bool, sawEmptyCollection: Bool
+    rejected: Bool, sawVariantLayout: Bool
   ) {
     var stack: [Any] = [root]
-    var sawEmptyCollection = false
+    var sawVariantLayout = false
     while let cur = stack.popLast() {
       let curType = type(of: cur)
       let typeName = String(reflecting: curType)
       if isTrustedFoundationValueType(typeName) { continue }
-      if isUnsafePointerOrClosureType(typeName) { return (true, sawEmptyCollection) }
+      if isUnsafePointerOrClosureType(typeName) { return (true, true) }
+      // Reject user-defined `CustomReflectable` conformances whose `customMirror` could hide
+      // reference-type stored properties (Report #18 §4, case 5).
+      if cur is any CustomReflectable && !isTrustedStdlibReflectable(typeName) {
+        return (true, true)
+      }
+      if let cachedSafe = TypeCache.shared.lookup(ObjectIdentifier(curType)), cachedSafe {
+        continue
+      }
       let mirror = Mirror(reflecting: cur)
-      if mirror.displayStyle == .class { return (true, sawEmptyCollection) }
-      let isCollection =
-        mirror.displayStyle == .collection || mirror.displayStyle == .set
-        || mirror.displayStyle == .dictionary
-      if isCollection {
-        if mirror.children.isEmpty {
-          sawEmptyCollection = true
-          continue
-        }
-        let isHeterogeneous = typeName.contains("Any") || typeName.contains("any ")
-        if !isHeterogeneous, let first = mirror.children.first {
-          stack.append(first.value)
-          continue
-        }
+      switch mirror.displayStyle {
+      case .class:
+        return (true, true)
+      case .enum, .optional, .collection, .set, .dictionary:
+        // Variant or container types must never be cached as safe from a single runtime instance,
+        // and EVERY element of a collection/set/dictionary must be checked (never first-only!).
+        sawVariantLayout = true
+      default:
+        break
       }
       for child in mirror.children {
         stack.append(child.value)
       }
     }
-    return (false, sawEmptyCollection)
+    return (false, sawVariantLayout)
   }
 }
 
