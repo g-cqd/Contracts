@@ -38,26 +38,40 @@ public struct Refined<Value: Sendable, Predicate: RefinementPredicate>: Sendable
 where Predicate.Value == Value {
   public let rawValue: Value
 
-  /// Returns `nil` when `Predicate.holds(value)` is `false`.
+  /// Returns `nil` when `Predicate.holds(value)` is `false` or when `value` contains a reference
+  /// type (`class` instance) whose post-construction mutation could invalidate the predicate (H7, Report #14 D).
   public init?(_ value: Value) {
-    precondition(
-      !(Value.self is AnyClass),
-      "Refined requires a value type; mutable reference types can violate the refinement predicate after construction"
-    )
-    guard Predicate.holds(value) else { return nil }
+    guard !Self.containsReferenceType(value), Predicate.holds(value) else { return nil }
     self.rawValue = value
   }
 
-  /// Throws ``RefinementError`` when `Predicate.holds(value)` is `false`.
+  /// Throws ``RefinementError`` when `Predicate.holds(value)` is `false` or when `value` contains
+  /// a reference type (`class` instance) (H7, Report #14 D).
   public init(validating value: Value) throws(RefinementError) {
-    precondition(
-      !(Value.self is AnyClass),
-      "Refined requires a value type; mutable reference types can violate the refinement predicate after construction"
-    )
+    guard !Self.containsReferenceType(value) else {
+      throw RefinementError(predicate: "value semantics required (reference type rejected)")
+    }
     guard Predicate.holds(value) else {
       throw RefinementError(predicate: Predicate.description)
     }
     self.rawValue = value
+  }
+
+  /// Iteratively inspects `value` via `Mirror` to reject direct classes as well as structs/arrays/tuples
+  /// wrapping class instances (Report #14 D `k1_refined_wrapper`, `k2_refined_immutable_class`).
+  private static func containsReferenceType(_ root: Any) -> Bool {
+    if Value.self is AnyClass { return true }
+    var stack: [Any] = [root]
+    var visited = 0
+    while let cur = stack.popLast(), visited < 256 {
+      visited += 1
+      let mirror = Mirror(reflecting: cur)
+      if mirror.displayStyle == .class { return true }
+      for child in mirror.children {
+        stack.append(child.value)
+      }
+    }
+    return false
   }
 }
 

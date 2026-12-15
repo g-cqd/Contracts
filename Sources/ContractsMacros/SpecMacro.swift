@@ -30,6 +30,11 @@ public struct SpecMacro: PeerMacro {
       guard !clauses.requires.isEmpty || !clauses.ensures.isEmpty || clauses.decreases != nil else {
         return []
       }
+      // Report #14 D (`k6`): local functions inside a function body cannot declare `private` peers;
+      // omit the peer stub cleanly when nested inside a code block.
+      if context.lexicalContext.contains(where: { $0.is(FunctionDeclSyntax.self) || $0.is(InitializerDeclSyntax.self) || $0.is(ClosureExprSyntax.self) }) {
+        return []
+      }
       return [buildTypeCheckStub(for: function, clauses: clauses)]
     }
 
@@ -132,24 +137,44 @@ public struct SpecMacro: PeerMacro {
     }
   }
 
-  private static func containsImpureSyntax(_ node: Syntax) -> Bool {
-    if node.is(AssignmentExprSyntax.self)
-      || node.is(AwaitExprSyntax.self)
-      || node.is(TryExprSyntax.self)
-      || node.is(ThrowStmtSyntax.self)
-    {
-      return true
-    }
-    if let op = node.as(BinaryOperatorExprSyntax.self) {
-      let text = op.operator.text
-      if text == "=" || (text.hasSuffix("=") && !["==", "!=", "<=", ">="].contains(text)) {
+  private static func containsImpureSyntax(_ root: Syntax) -> Bool {
+    var stack: [Syntax] = [root]
+    while let node = stack.popLast() {
+      if node.is(AssignmentExprSyntax.self)
+        || node.is(AwaitExprSyntax.self)
+        || node.is(TryExprSyntax.self)
+        || node.is(ThrowStmtSyntax.self)
+      {
         return true
       }
-    }
-    for child in node.children(viewMode: .sourceAccurate) {
-      if containsImpureSyntax(child) { return true }
+      if let op = node.as(BinaryOperatorExprSyntax.self) {
+        let text = op.operator.text
+        if text == "=" || (text.hasSuffix("=") && !["==", "!=", "<=", ">="].contains(text)) {
+          return true
+        }
+      }
+      for child in node.children(viewMode: .sourceAccurate) {
+        stack.append(child)
+      }
     }
     return false
+  }
+
+  private static func sanitizedStubSuffix(_ rawName: String) -> String {
+    let stripped = rawName.replacing("`", with: "")
+    var out = ""
+    for scalar in stripped.unicodeScalars {
+      if (scalar.value >= 0x30 && scalar.value <= 0x39)
+        || (scalar.value >= 0x41 && scalar.value <= 0x5A)
+        || (scalar.value >= 0x61 && scalar.value <= 0x7A)
+        || scalar.value == 0x5F
+      {
+        out.append(Character(scalar))
+      } else {
+        out += "_u\(String(scalar.value, radix: 16, uppercase: true))_"
+      }
+    }
+    return out.isEmpty ? "op" : out
   }
 
   private static func buildTypeCheckStub(
@@ -167,7 +192,8 @@ public struct SpecMacro: PeerMacro {
     for param in function.signature.parameterClause.parameters {
       let first = param.firstName.text
       let second = param.secondName?.text
-      let cleanType = strippedParameterType(param.type)
+      let rawType = strippedParameterType(param.type)
+      let cleanType = param.ellipsis != nil ? "[\(rawType)]" : rawType
       if let second {
         stubParams.append("\(first) \(second): \(cleanType)")
       } else {
@@ -201,8 +227,9 @@ public struct SpecMacro: PeerMacro {
       checks.append("        let _ = (\(decreases))")
     }
 
+    let suffix = sanitizedStubSuffix(function.name.text)
     let declText = """
-      private \(staticPrefix)func __fcheck_spec_\(function.name.text)\(generics)(
+      private \(staticPrefix)func __fcheck_spec_\(suffix)\(generics)(
           \(stubParams.joined(separator: ",\n    "))
       )\(whereClause) {
       \(helperBlock)    if false {
@@ -269,10 +296,19 @@ public struct SpecMacro: PeerMacro {
   }
 
   private static func strippedParameterType(_ type: TypeSyntax) -> String {
-    if let attributed = type.as(AttributedTypeSyntax.self) {
-      return attributed.baseType.trimmedDescription
+    var cur = type
+    while true {
+      if let attributed = cur.as(AttributedTypeSyntax.self) {
+        cur = attributed.baseType
+        continue
+      }
+      break
     }
-    return type.trimmedDescription
+    let text = cur.trimmedDescription
+    for prefix in ["borrowing ", "consuming ", "inout ", "__shared ", "__owned "] where text.hasPrefix(prefix) {
+      return String(text.dropFirst(prefix.count))
+    }
+    return text
   }
 }
 
