@@ -32,7 +32,10 @@ public struct SpecMacro: PeerMacro {
       }
       // Report #14 D (`k6`): local functions inside a function body cannot declare `private` peers;
       // omit the peer stub cleanly when nested inside a code block.
-      if context.lexicalContext.contains(where: { $0.is(FunctionDeclSyntax.self) || $0.is(InitializerDeclSyntax.self) || $0.is(ClosureExprSyntax.self) }) {
+      if context.lexicalContext.contains(where: {
+        $0.is(FunctionDeclSyntax.self) || $0.is(InitializerDeclSyntax.self)
+          || $0.is(ClosureExprSyntax.self)
+      }) {
         return []
       }
       return [buildTypeCheckStub(for: function, clauses: clauses)]
@@ -305,7 +308,8 @@ public struct SpecMacro: PeerMacro {
       break
     }
     let text = cur.trimmedDescription
-    for prefix in ["borrowing ", "consuming ", "inout ", "__shared ", "__owned "] where text.hasPrefix(prefix) {
+    for prefix in ["borrowing ", "consuming ", "inout ", "__shared ", "__owned "]
+    where text.hasPrefix(prefix) {
       return String(text.dropFirst(prefix.count))
     }
     return text
