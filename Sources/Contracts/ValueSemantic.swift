@@ -95,7 +95,16 @@ extension Measurement: _RefinedMeasurementCheckable {
     // have immortal read-only `_NSStatic_NSUnit*` runtime classes. Custom `Unit`/`Dimension`
     // subclasses (e.g. `final class MyUnit: Dimension { var bias: Double = 0 }`) or custom
     // `UnitConverter` subclasses can hold mutable state and MUST be rejected (Report #20 §3).
-    !String(reflecting: type(of: self.unit)).hasPrefix("_NSStatic_NSUnit")
+    let unitName = String(reflecting: type(of: self.unit))
+    if unitName.hasPrefix("_NSStatic_NSUnit") { return false }
+    // Linux (swift-corelibs-foundation) and custom `UnitX(symbol:converter:)` instances: accept only units that are
+    // Foundation's own classes AND whose converter is a Foundation class too; any app-defined `Unit`,
+    // `Dimension` or `UnitConverter` subclass can hold mutable state and is refused.
+    guard unitName.hasPrefix("Foundation.") else { return true }
+    if let dimension = self.unit as? Dimension {
+      return !String(reflecting: type(of: dimension.converter)).hasPrefix("Foundation.")
+    }
+    return false
   }
 }
 
