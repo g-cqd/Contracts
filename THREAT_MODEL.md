@@ -1,6 +1,6 @@
 # Threat model
 
-Contracts is a library: `@Spec`, `@Proof`, `@Invariant`, `@Pure` macros that annotate code for `fcheck verify`, and the
+Contracts is a library: `@Spec`, `@Proof`, `@Invariant`, `@Pure` macros that annotate code for fcheck verify, and the
 run-time `Refined` / `CheckedRefined` wrappers that validate a value at a trust boundary (parsing, decoding, input).
 The adversary is the *value* handed to `Refined` (and, at build time, the source text handed to a macro). The macros
 only expand to inert annotations and never execute the predicate strings. The worst outcome is a `Refined` that was
@@ -26,4 +26,4 @@ accepted and whose predicate is false later, because the wrapped value shared mu
 - The guard is a reflection heuristic: it cannot see through memory a value merely aliases, for example
   `Data(bytesNoCopy:deallocator:)` over a caller-owned buffer; callers should pass owned copies.
 - A type that conforms to `ValueSemantic` is trusted: a wrong conformance (for example on a class wrapper) defeats the guard.
-- `fcheck verify` proves properties of a model of a Swift subset, not of the compiled program.
+- fcheck verify proves properties of a model of a Swift subset, not of the compiled program.
