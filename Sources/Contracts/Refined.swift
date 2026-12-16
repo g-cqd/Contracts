@@ -130,6 +130,9 @@ public enum RefinedValueGuard {
     if let checkable = value as? any _RefinedCollectionCheckable {
       return checkable._hasMutableElementSemantics()
     }
+    if let measurement = value as? any _RefinedMeasurementCheckable {
+      return measurement._hasMutableUnitReference()
+    }
     let isPOD = _isPOD(staticType)
     // A POD type strictly smaller than a pointer (`< 8` bytes on 64-bit, e.g. payload-free enums)
     // cannot physically store any class ref, closure, existential, or 64-bit pointer in any case!
@@ -195,6 +198,11 @@ public enum RefinedValueGuard {
       if let checkable = cur as? any _RefinedCollectionCheckable {
         sawVariantLayout = true
         if checkable._hasMutableElementSemantics() { return (true, true) }
+        continue
+      }
+      if let measurement = cur as? any _RefinedMeasurementCheckable {
+        sawVariantLayout = true
+        if measurement._hasMutableUnitReference() { return (true, true) }
         continue
       }
       let curType = type(of: cur)

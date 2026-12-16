@@ -80,7 +80,24 @@ extension Calendar: ValueSemantic {}
 extension IndexSet: ValueSemantic {}
 extension CharacterSet: ValueSemantic {}
 extension PersonNameComponents: ValueSemantic {}
-extension Measurement: ValueSemantic {}
+
+// MARK: - Measurement Safe Unit Check (Report #20 §3)
+
+@usableFromInline
+internal protocol _RefinedMeasurementCheckable {
+  func _hasMutableUnitReference() -> Bool
+}
+
+extension Measurement: _RefinedMeasurementCheckable {
+  @usableFromInline
+  internal func _hasMutableUnitReference() -> Bool {
+    // Foundation's built-in singleton units (`UnitLength.meters`, `UnitMass.kilograms`, etc.)
+    // have immortal read-only `_NSStatic_NSUnit*` runtime classes. Custom `Unit`/`Dimension`
+    // subclasses (e.g. `final class MyUnit: Dimension { var bias: Double = 0 }`) or custom
+    // `UnitConverter` subclasses can hold mutable state and MUST be rejected (Report #20 §3).
+    !String(reflecting: type(of: self.unit)).hasPrefix("_NSStatic_NSUnit")
+  }
+}
 
 // MARK: - CoreGraphics Value Types
 
