@@ -8,7 +8,7 @@ Designed for static verification with `fcheck` and `AemiFormal`. Release builds 
 
 - **`@Spec`, `@Proof`, `@Invariant`, `@Pure`, `#loopInvariant`, `#proofAssert`, `#snapshot`** are **compile-time / static verification annotations only** — they emit **zero runtime assertions** in either Debug or Release builds. Verification happens exclusively when `fcheck verify` / `fcheck proofs` runs.
 - **`ProofWitness<Claim: WitnessClaim>`** is capability-gated via `ProofWitness.mint(with: Claim)` so only modules that can construct `Claim` can mint a linear witness.
-- **`Refined<Value, Predicate>`** enforces `Predicate.holds` at construction time for **value types** (`struct`/`enum`) and traps on reference types (`AnyClass`), whose interior mutation would invalidate the predicate.
+- **`Refined<Value, Predicate>`** enforces `Predicate.holds` at construction time for **value-semantic types** (`ValueSemantic` fast-path for stdlib/Foundation POD types plus recursive runtime inspection of stored fields and collection elements) and returns `nil` (fails closed without trapping) on reference types (`AnyClass`), wrapped references, closures, `Unsafe*Pointer`/`OpaquePointer`/`Unmanaged`, user `CustomReflectable` conformances, and non-Foundation `Measurement` units or converters.
 
 ## Usage
 
