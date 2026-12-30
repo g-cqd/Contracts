@@ -34,11 +34,23 @@ public struct InvariantMacro: PeerMacro {
     let trimmed = trimWhitespace(text)
     let parsed = Parser.parse(source: trimmed)
     guard !trimmed.isEmpty, parsed.statements.count == 1,
-      case .expr = parsed.statements.first?.item, !parsed.hasError
+      case .expr(let expr) = parsed.statements.first?.item, !parsed.hasError
     else {
       throw MacroDiagnostic(
         "`@Invariant` condition `\(trimmed)` is not a valid Swift expression",
         id: "invariant-invalid-expression"
+      )
+    }
+    if SpecMacro.containsImpureSyntax(Syntax(expr)) {
+      throw MacroDiagnostic(
+        "`@Invariant` condition `\(trimmed)` must be a pure expression without assignments, force-unwraps, `as!`, or `try`/`await`",
+        id: "invariant-impure-expression"
+      )
+    }
+    if SpecMacro.containsNaNEqualityHazard(Syntax(expr)) {
+      throw MacroDiagnostic(
+        "`@Invariant` condition `\(trimmed)` compares directly against `.nan`; use `.isNaN`",
+        id: "invariant-nan-comparison"
       )
     }
     return []

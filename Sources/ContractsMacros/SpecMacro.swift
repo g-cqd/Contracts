@@ -136,19 +136,36 @@ public struct SpecMacro: PeerMacro {
     }
     if containsImpureSyntax(Syntax(expr)) {
       throw MacroDiagnostic(
-        "`@Spec` \(label) clause `\(trimmed)` must be a pure expression without assignments or `try`/`await`",
+        "`@Spec` \(label) clause `\(trimmed)` must be a pure expression without assignments, force-unwraps, `as!`, or `try`/`await`",
         id: "spec-impure-expression"
+      )
+    }
+    if containsNaNEqualityHazard(Syntax(expr)) {
+      throw MacroDiagnostic(
+        "`@Spec` \(label) clause `\(trimmed)` compares directly against `.nan` (always false/true in IEEE-754); use `.isNaN`",
+        id: "spec-nan-comparison"
       )
     }
   }
 
-  private static func containsImpureSyntax(_ root: Syntax) -> Bool {
+  static func containsImpureSyntax(_ root: Syntax) -> Bool {
     var stack: [Syntax] = [root]
     while let node = stack.popLast() {
       if node.is(AssignmentExprSyntax.self)
         || node.is(AwaitExprSyntax.self)
         || node.is(TryExprSyntax.self)
         || node.is(ThrowStmtSyntax.self)
+        || node.is(ForceUnwrapExprSyntax.self)
+      {
+        return true
+      }
+      if let asExpr = node.as(AsExprSyntax.self),
+        asExpr.questionOrExclamationMark?.tokenKind == .exclamationMark
+      {
+        return true
+      }
+      if let unresolvedAs = node.as(UnresolvedAsExprSyntax.self),
+        unresolvedAs.questionOrExclamationMark?.tokenKind == .exclamationMark
       {
         return true
       }
@@ -163,6 +180,42 @@ public struct SpecMacro: PeerMacro {
       }
     }
     return false
+  }
+
+  static func containsNaNEqualityHazard(_ root: Syntax) -> Bool {
+    var stack: [Syntax] = [root]
+    while let node = stack.popLast() {
+      if let seq = node.as(SequenceExprSyntax.self) {
+        let elems = Array(seq.elements)
+        for i in stride(from: 1, to: elems.count - 1, by: 2) {
+          let op = elems[i].trimmedDescription
+          guard op == "==" || op == "!=" else { continue }
+          if isNaNReference(elems[i - 1]) || isNaNReference(elems[i + 1]) {
+            return true
+          }
+        }
+      }
+      if let infix = node.as(InfixOperatorExprSyntax.self) {
+        let op = infix.operator.trimmedDescription
+        if (op == "==" || op == "!=")
+          && (isNaNReference(infix.leftOperand) || isNaNReference(infix.rightOperand))
+        {
+          return true
+        }
+      }
+      for child in node.children(viewMode: .sourceAccurate) {
+        stack.append(child)
+      }
+    }
+    return false
+  }
+
+  private static func isNaNReference(_ expr: ExprSyntax) -> Bool {
+    guard let member = expr.as(MemberAccessExprSyntax.self) else { return false }
+    let name = member.declName.baseName.text
+    guard name == "nan" || name == "signalingNaN" else { return false }
+    guard let base = member.base?.trimmedDescription else { return true }
+    return ["Double", "Float", "Float16", "Float32", "Float64", "CGFloat"].contains(base)
   }
 
   private static func isValidStubIdentifier(_ rawName: String) -> Bool {
